@@ -125,13 +125,13 @@ fi
 
 # --------------------------------------------------------------------- wrapper
 cat > "$BIN_DIR/qwen-coder-chat" <<EOF
-#!/usr/bin/env bash
+#!${PREFIX:-/data/data/com.termux/files/usr}/bin/bash
 export HF_HUB_OFFLINE=1
 exec "$BIN_DIR/mistralrs" run -f "$MODEL_FILE" "\$@"
 EOF
 
 cat > "$BIN_DIR/qwen-coder-serve" <<EOF
-#!/usr/bin/env bash
+#!${PREFIX:-/data/data/com.termux/files/usr}/bin/bash
 export HF_HUB_OFFLINE=1
 exec "$BIN_DIR/mistralrs" serve -f "$MODEL_FILE" "\$@"
 EOF

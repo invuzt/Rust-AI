@@ -93,6 +93,9 @@ jobs:
           "$CC_aarch64_linux_android" --version | head -n 1
 
           cd mistralrs-src
+          # .cargo/config.toml upstream memaksa "-C target-cpu=native" (untuk build di host).
+          # Pada cross-compile ke aarch64-linux-android flag itu salah target dan membuat LLVM crash.
+          rm -f .cargo/config.toml
           cargo build --release --locked \
             -p mistralrs-cli --bin mistralrs \
             --no-default-features \

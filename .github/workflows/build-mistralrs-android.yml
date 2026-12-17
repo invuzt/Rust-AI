@@ -1,0 +1,155 @@
+name: Build mistral.rs for Android ARM64 (Termux)
+
+# Build mistral.rs (EricLBuehler/mistral.rs) untuk target aarch64-linux-android
+# supaya binary hasil build bisa langsung jalan native di Termux (tanpa cargo/rustc).
+# Hasil build dipublikasikan sebagai GitHub Release asset:
+#   mistralrs-aarch64-linux-android.tar.gz
+#   mistralrs-aarch64-linux-android.tar.gz.sha256
+
+on:
+  workflow_dispatch:
+    inputs:
+      mistralrs_ref:
+        description: "Tag/branch mistral.rs yang dibangun"
+        required: true
+        default: "v0.9.5"
+      publish_release:
+        description: "Publikasikan ke GitHub Release repo ini"
+        type: boolean
+        required: true
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-mistralrs-android.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-mistralrs-android-${{ inputs.mistralrs_ref || 'v0.9.5' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: mistralrs aarch64-linux-android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout repo Rust-AI
+        uses: actions/checkout@v4
+        with:
+          path: rust-ai
+
+      - name: Checkout mistral.rs
+        uses: actions/checkout@v4
+        with:
+          repository: EricLBuehler/mistral.rs
+          ref: ${{ inputs.mistralrs_ref || 'v0.9.5' }}
+          path: mistralrs-src
+
+      - name: Pasang Rust stable + target Android ARM64
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Pasang Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+
+      - name: Cache cargo (registry + artefak build)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mistralrs-src
+          key: aarch64-linux-android
+
+      - name: Build mistralrs (CPU-only, target Android)
+        env:
+          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
+          REF_INPUT: ${{ inputs.mistralrs_ref || 'v0.9.5' }}
+        run: |
+          set -euo pipefail
+          TOOLCHAIN_BIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export ANDROID_NDK_HOME="$NDK_PATH"
+          export ANDROID_NDK_ROOT="$NDK_PATH"
+          export CC_aarch64_linux_android="$TOOLCHAIN_BIN/aarch64-linux-android21-clang"
+          export CXX_aarch64_linux_android="$TOOLCHAIN_BIN/aarch64-linux-android21-clang++"
+          export AR_aarch64_linux_android="$TOOLCHAIN_BIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN_BIN/aarch64-linux-android21-clang"
+          # Dipakai crate berbasis CMake (mis. aws-lc-sys bila ikut terbuild) saat cross-compile.
+          export CMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake"
+          export CMAKE_TOOLCHAIN_FILE_aarch64_linux_android="$CMAKE_TOOLCHAIN_FILE"
+          export AWS_LC_SYS_CMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE"
+          export ANDROID_ABI=arm64-v8a
+          export ANDROID_PLATFORM=android-21
+
+          echo "Ref mistral.rs : $REF_INPUT"
+          echo "NDK            : $NDK_PATH"
+          rustc --version
+          cargo --version
+          "$CC_aarch64_linux_android" --version | head -n 1
+
+          cd mistralrs-src
+          cargo build --release --locked \
+            -p mistralrs-cli --bin mistralrs \
+            --no-default-features \
+            --target aarch64-linux-android
+
+      - name: Paketkan binary + checksum
+        env:
+          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
+          REF_INPUT: ${{ inputs.mistralrs_ref || 'v0.9.5' }}
+        run: |
+          set -euo pipefail
+          TOOLCHAIN_BIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BIN="mistralrs-src/target/aarch64-linux-android/release/mistralrs"
+          test -x "$BIN"
+          file "$BIN" || true
+
+          mkdir -p dist/staging
+          cp "$BIN" dist/staging/mistralrs
+          # Strip menekan ukuran binary secara signifikan.
+          "$TOOLCHAIN_BIN/llvm-strip" dist/staging/mistralrs || true
+
+          STABLE="mistralrs-aarch64-linux-android.tar.gz"
+          VERSIONED="mistralrs-aarch64-linux-android-${REF_INPUT}.tar.gz"
+          tar -czf "dist/$STABLE" -C dist/staging mistralrs
+          cp "dist/$STABLE" "dist/$VERSIONED"
+
+          (cd dist && sha256sum "$STABLE" > "$STABLE.sha256")
+          cp "dist/$STABLE.sha256" "dist/$VERSIONED.sha256"
+
+          ls -lh dist
+          (cd dist && sha256sum -c "$STABLE.sha256")
+
+      - name: Upload artefak workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: mistralrs-aarch64-linux-android
+          path: dist/mistralrs-aarch64-linux-android*.tar.gz*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release != false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_INPUT: ${{ inputs.mistralrs_ref || 'v0.9.5' }}
+        run: |
+          set -euo pipefail
+          TAG="mistralrs-aarch64-android-${REF_INPUT}"
+          ASSETS=(dist/mistralrs-aarch64-linux-android.tar.gz
+                  dist/mistralrs-aarch64-linux-android.tar.gz.sha256
+                  "dist/mistralrs-aarch64-linux-android-${REF_INPUT}.tar.gz"
+                  "dist/mistralrs-aarch64-linux-android-${REF_INPUT}.tar.gz.sha256")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "mistral.rs $REF_INPUT — Android ARM64 (Termux)" \
+              --notes "Binary mistral.rs $REF_INPUT untuk aarch64-linux-android (CPU-only), dibangun oleh GitHub Actions. Pasang di Termux dengan install-termux.sh dari repo ini."
+          fi
+          echo "Release terbit: $TAG"
